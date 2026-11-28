@@ -996,7 +996,7 @@ async fn write(
                     result => {
                         devices.remove(&a.id);
                         let token=result?.context("设备授权无效，请重新开始")?;
-                        auth::save_github_token(db,&token,Some(a.revision))?;
+                        auth::save_device_grant(db,&token,Some(a.revision))?;
                         Ok(json!({"status":"complete","interval":interval}))
                     }
                 }

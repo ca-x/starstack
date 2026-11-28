@@ -8,7 +8,9 @@ async fn successful_device_poll_replaces_the_token_and_preserves_the_library() -
             "device_code":"mock-challenge", "user_code":"ABCD",
             "verification_uri":"https://example.invalid/device", "interval":1, "expires_in":300
         })),
-        "/oauth/access_token" => Reply::json(json!({"access_token":"replacement-token"})),
+        "/oauth/access_token" => Reply::json(
+            json!({"access_token":"replacement-token","refresh_token":"replacement-refresh","expires_in":28800}),
+        ),
         _ => Reply::status(404),
     });
     let url = server.url.clone();
@@ -81,6 +83,8 @@ async fn successful_device_poll_replaces_the_token_and_preserves_the_library() -
         serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 8192).await?)?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "complete");
+    assert!(!body.to_string().contains("replacement-refresh"));
+    assert!(store::meta(&mut db, "github_device_refresh")?.is_some());
     assert_eq!(
         store::meta(&mut db, "github_token")?.as_deref(),
         Some("replacement-token")

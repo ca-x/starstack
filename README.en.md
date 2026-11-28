@@ -41,7 +41,9 @@ Run `starstack serve` and open <http://127.0.0.1:8080/login>. Choose a username 
 
 **Sync & index** has tabs for star sync, schedule and quotas, semantic indexing, the model market, and AI chat. The GitHub connection panel lets you reauthorize or disconnect. The AI chat form loads available models based on the selected provider, URL and API key. For an OpenAI-compatible gateway, choose Responses or Chat Completions and test the selected model before saving.
 
-If sync reports GitHub HTTP 401, open **Sync & index → Star sync**. For device authorization, choose **Reauthorize**, confirm the originally linked GitHub account, then sync again. For an environment token, update `GITHUB_TOKEN` or `GH_TOKEN` and restart the process (recreate the container for Compose). For a local gh login, run `gh auth login --hostname github.com`.
+Starting with v0.2.11, web and CLI device sign-ins request `offline_access`. When GitHub issues a refresh token, StarStack renews the access token before its next use near expiry. No client secret is needed. Upgrading neither invalidates existing tokens nor gives them a refresh token retroactively.
+
+If an old token returns HTTP 401 or GitHub rejects the refresh token, open **Sync & index → Star sync**, choose **Reauthorize**, confirm the originally linked account, then sync again. No disconnect or reimport is needed. For an environment token, update `GITHUB_TOKEN` or `GH_TOKEN` and restart the process (recreate the container for Compose). For a local gh login, run `gh auth login --hostname github.com`.
 
 For Docker, put the following variables in a local `.env` next to `compose.yaml`, replace the placeholders, then run `docker compose up -d --build`. The named volume keeps the library and model files across container recreation. The default published port binds to localhost. To download the search model inside the container, run `docker compose exec starstack starstack models download --source huggingface`.
 

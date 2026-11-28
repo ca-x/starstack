@@ -12,6 +12,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod refresh;
+use refresh::{DeviceGrant, REFRESH_KEY, TokenAnswer};
+
 diesel::table! {accounts(id){id->Text,username->Text,password_hash->Text,admin->Bool,disabled->Bool,revision->Integer,}}
 diesel::table! {access_tokens(id){id->Text,owner_id->Text,name->Text,digest->Text,created_at->Text,}}
 diesel::table! {mcp_token_usage(token_id){token_id->Text,requests->BigInt,last_used_at->Text,}}
@@ -189,6 +192,7 @@ pub(crate) fn delete(db: &mut Db, actor: &Account, username: &str) -> Result<()>
         diesel::delete(m::table.filter(m::owner_id.eq(&user.id).and(m::key.eq_any([
             "github_token",
             "github_source",
+            REFRESH_KEY,
             GITHUB_IDENTITY_PROBE,
         ]))))
         .execute(db)?;
@@ -348,6 +352,7 @@ pub(crate) fn use_gh(db: &mut Db) -> Result<()> {
     db.immediate_transaction(|db| {
         store::set_meta(db, "github_source", "gh")?;
         store::delete_meta(db, "github_token")?;
+        store::delete_meta(db, REFRESH_KEY)?;
         store::delete_meta(db, GITHUB_IDENTITY_PROBE)
     })
 }
@@ -459,15 +464,29 @@ pub(crate) fn disconnect_github(db: &mut Db) -> Result<()> {
             github_source(db)? != Some("environment"),
             "请从部署环境移除 GitHub 令牌"
         );
-        for key in ["github_token", "github_source", GITHUB_IDENTITY_PROBE] {
+        for key in [
+            "github_token",
+            "github_source",
+            REFRESH_KEY,
+            GITHUB_IDENTITY_PROBE,
+        ] {
             store::delete_meta(db, key)?;
         }
         Ok(())
     })
 }
+#[cfg(test)]
 pub(crate) fn save_github_token(
     db: &mut Db,
     token: &str,
+    session_revision: Option<i32>,
+) -> Result<()> {
+    save_device_grant(db, &DeviceGrant::legacy(token.to_owned()), session_revision)
+}
+
+pub(crate) fn save_device_grant(
+    db: &mut Db,
+    grant: &DeviceGrant,
     session_revision: Option<i32>,
 ) -> Result<()> {
     db.immediate_transaction(|db| {
@@ -479,12 +498,16 @@ pub(crate) fn save_github_token(
                 "设备授权无效，请重新开始"
             );
         }
-        store::set_meta(db, "github_token", token)?;
+        grant.store(db)?;
         store::delete_meta(db, "github_source")?;
         store::delete_meta(db, GITHUB_IDENTITY_PROBE)
     })
 }
 pub(crate) fn github_token(db: &mut Db) -> Result<String> {
+    refresh::token_at(db, LOGIN)
+}
+
+fn selected_token(db: &mut Db) -> Result<String> {
     if store::owner(db)? == PRIMARY {
         if let Some(token) = environment_token() {
             return Ok(token);
@@ -538,7 +561,10 @@ impl Device {
         let c = client
             .post(format!("{endpoint}/device/code"))
             .header("Accept", "application/json")
-            .form(&[("client_id", client_id.as_str()), ("scope", scope)])
+            .form(&[
+                ("client_id", client_id.as_str()),
+                ("scope", &refresh::device_scope(scope)),
+            ])
             .send()
             .context("无法连接 GitHub，请检查网络后重试")?
             .error_for_status()?
@@ -563,21 +589,16 @@ impl Device {
         let Some(token) = self.poll_token()? else {
             return Ok(false);
         };
-        save_github_token(db, &token, None)?;
+        save_device_grant(db, &token, None)?;
         Ok(true)
     }
-    pub(crate) fn poll_token(&mut self) -> Result<Option<String>> {
+    pub(crate) fn poll_token(&mut self) -> Result<Option<DeviceGrant>> {
         ensure!(
             Instant::now() < self.expires,
             "设备码已过期，请重新发起授权"
         );
         if Instant::now() < self.next {
             return Ok(None);
-        }
-        #[derive(Deserialize)]
-        struct Answer {
-            access_token: Option<String>,
-            error: Option<String>,
         }
         let response = self
             .client
@@ -595,9 +616,9 @@ impl Device {
             Ok(r) if r.status().is_server_error() => return Ok(None),
             result => result?,
         };
-        let answer = response.error_for_status()?.json::<Answer>()?;
-        if let Some(token) = answer.access_token {
-            return Ok(Some(token));
+        let answer = response.error_for_status()?.json::<TokenAnswer>()?;
+        if answer.error.is_none() {
+            return Ok(Some(answer.grant(&self.client_id)?));
         }
         match answer.error.as_deref() {
             Some("authorization_pending") => {}
@@ -697,6 +718,7 @@ mod tests {
             match r.target.as_str() {
                 "/device/code" => {
                     assert!(params.contains("client_id=fixture"));
+                    assert!(params.contains("scope=offline_access"));
                     Reply::json(
                         json!({"device_code":"private-challenge","user_code":"ABCD","verification_uri":"https://github.com/login/device","interval":1,"expires_in":300}),
                     )
