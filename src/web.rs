@@ -763,6 +763,7 @@ async fn write(
             }).await?;
             let answer=chat.question(&repo,question,&input.history,&code).await?;
             json!({"answer":answer,"source_paths":code.sources.iter().map(|file|&file.path).collect::<Vec<_>>(),
+                "source_citations":code.sources.iter().map(|file|file.citation()).collect::<Vec<_>>(),
                 "code":code.index_text(),"truncated":code.truncated})
         }
         "export" => {

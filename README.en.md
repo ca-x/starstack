@@ -107,11 +107,15 @@ After upgrading an index built with the earlier text layout or changing its mode
 Put one JSON object per line in `queries.jsonl`. Use questions representative of your searches, with one or more expected repositories already in your library.
 
 ```jsonl
-{"query":"search for text in a directory tree","expect":["BurntSushi/ripgrep"]}
+{"group":"mixed-language","query":"用 ripgrep 递归搜索目录","expect":["BurntSushi/ripgrep"]}
 {"query":"interactive command-line fuzzy finder","expect":["junegunn/fzf"]}
 ```
 
 Run `starstack eval --queries queries.jsonl` against the published index. It reports mean Recall@5, MRR@100, and p50/p95 query latency in milliseconds. Compare runs on the same collection and queries after rebuilding each configuration.
+
+Set an optional `group` on each case (e.g. exact names, Chinese short terms, mixed language, private notes); the default is `ungrouped`. Save a baseline with `starstack eval --queries queries.jsonl > before.json`, then run `starstack eval --queries queries.jsonl --baseline before.json`. The report includes per-group metrics and lists queries whose first relevant rank or Recall@5 got worse in `regressions`. Reports contain the original queries and expected repositories; review before sharing.
+
+Repository Q&A now selects matching passages within downloaded files and cites their line ranges, falling back to the beginning if there is no match. Requests still use at most four source files and 2,800 characters per excerpt.
 
 ## GitHub Star Lists
 

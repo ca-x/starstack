@@ -4,7 +4,7 @@ import { api, message } from "./api";
 import { getLocale, t } from "./locale";
 import { Failure } from "./shared";
 
-interface Answer { answer: string; source_paths: string[]; code: string; truncated: boolean }
+interface Answer { answer: string; source_paths: string[]; source_citations?: string[]; code: string; truncated: boolean }
 interface Turn extends Answer { question: string }
 
 export function RepositoryConversation({ id }: { id: number }) {
@@ -53,7 +53,7 @@ export function RepositoryConversation({ id }: { id: number }) {
       { username: "StarStack", timelineAvatar: "sparkles", children: <div className="repository-assistant">
         <EuiText size="s" className="repository-answer"><p>{turn.answer}</p></EuiText>
         <EuiAccordion id={`repo-${id}-sources-${index}`} buttonContent={t("参考文件（{0}）", turn.source_paths.length)} paddingSize="s">
-          <ul>{turn.source_paths.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+          <ul>{(turn.source_citations ?? turn.source_paths).map(path => <li key={path}><code>{path}</code></li>)}</ul>
           {turn.truncated && <p>{t("GitHub 只返回了部分文件清单。")}</p>}
         </EuiAccordion>
         {index === turns.length - 1 && <EuiButtonEmpty size="s" isDisabled={saving || indexed === index} onClick={() => saveCode(turn.code, index)}>

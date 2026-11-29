@@ -12,6 +12,17 @@ use rmcp::{
 };
 use serde_json::json;
 
+mod budget;
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct SearchRequest {
+    #[serde(flatten)]
+    search: Query,
+    /// Maximum UTF-8 bytes of the compact search result JSON, excluding the MCP envelope (256–262144; default 32768).
+    #[schemars(range(min = 256, max = 262144))]
+    max_bytes: Option<usize>,
+}
+
 pub(crate) const USE_CHAT: &str = "mcp_use_chat";
 
 pub(crate) fn chat_enabled(db: &mut store::Db) -> Result<bool> {
@@ -43,7 +54,12 @@ impl Mcp {
     #[tool(
         description = "Search this user's starred repositories by natural-language intent. Optional date, language, GitHub List (list), GitHub topic, private tag, archive and pin filters. Cite html_url and include useful private notes in the recommendation. If the user has enabled server-side AI, the response may also include a generated answer."
     )]
-    async fn search_stars(&self, Parameters(q): Parameters<Query>) -> CallToolResult {
+    async fn search_stars(&self, Parameters(request): Parameters<SearchRequest>) -> CallToolResult {
+        let max_bytes = match budget::limit(request.max_bytes) {
+            Ok(limit) => limit,
+            Err(error) => return reply(Err(error)),
+        };
+        let q = request.search;
         if let Err(error) = q.validate() {
             return reply(Err(error));
         }
@@ -101,9 +117,12 @@ impl Mcp {
         } else {
             json!({})
         };
-        let mut result = answer;
-        result["repositories"] = json!(library::cards(rows));
-        reply(Ok(result))
+        reply(Ok(budget::pack(
+            library::cards(rows),
+            answer,
+            &question,
+            max_bytes,
+        )))
     }
     #[tool(
         description = "Look up a starred repository by owner/name for its metadata, README, private tags, note and link."

@@ -72,6 +72,28 @@ fn stdio_tools_discover_and_read_the_local_library() -> Result<()> {
         .as_array()
         .context("missing tools")?;
     assert_eq!(tools.len(), 5);
+    let search = tools
+        .iter()
+        .find(|tool| tool["name"] == "search_stars")
+        .context("missing search tool")?;
+    for field in ["query", "list", "limit", "max_bytes"] {
+        assert!(
+            search["inputSchema"]["properties"][field].is_object(),
+            "{field}"
+        );
+    }
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search_stars","arguments":{"query":"fuzzy", "max_bytes":2}}})
+    )?;
+    let invalid = read()?;
+    assert_eq!(invalid["result"]["isError"], true);
+    assert!(
+        invalid["result"]["structuredContent"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("max_bytes"))
+    );
     writeln!(
         input,
         "{}",

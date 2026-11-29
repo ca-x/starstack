@@ -7,7 +7,9 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{StatusCode, Url, blocking::Client, header::ACCEPT};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, io::Read, time::Duration};
+use std::{io::Read, time::Duration};
+
+mod passage;
 
 #[derive(Deserialize)]
 struct Tree {
@@ -26,6 +28,13 @@ struct Entry {
 pub(crate) struct Source {
     pub path: String,
     pub text: String,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+impl Source {
+    pub fn citation(&self) -> String {
+        format!("{}:{}-{}", self.path, self.start_line, self.end_line)
+    }
 }
 pub(crate) struct Code {
     pub sources: Vec<Source>,
@@ -35,7 +44,7 @@ impl Code {
     pub fn index_text(&self) -> String {
         self.sources
             .iter()
-            .map(|file| format!("{}\n{}", file.path, file.text))
+            .map(|file| format!("{}\n{}", file.citation(), file.text))
             .collect::<Vec<_>>()
             .join("\n\n")
     }
@@ -223,22 +232,16 @@ fn excerpts(github: &mut Github<'_>, repo: &Repo, question: &str) -> Result<Code
         24 * 1024 * 1024,
     )?)
     .context("无法读取 GitHub 文件清单")?;
-    let terms = question.to_ascii_lowercase();
-    let terms: BTreeSet<_> = terms
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|word| {
-            word.len() >= 3
-                && !matches!(
-                    *word,
-                    "the" | "and" | "how" | "does" | "what" | "this" | "work" | "using"
-                )
-        })
-        .collect();
+    let terms = passage::terms(question);
     let mut files: Vec<_> = tree.tree.into_iter().filter(is_source).collect();
     files.sort_by_cached_key(|file| {
         let path = file.path.to_ascii_lowercase();
         let basename = path.rsplit('/').next().unwrap_or(&path);
-        let score = terms.iter().filter(|term| path.contains(**term)).count() * 20
+        let score = terms
+            .iter()
+            .filter(|term| path.contains(term.as_str()))
+            .count()
+            * 20
             + usize::from(matches!(
                 basename,
                 "lib.rs"
@@ -261,10 +264,7 @@ fn excerpts(github: &mut Github<'_>, repo: &Repo, question: &str) -> Result<Code
         if text.contains('\0') || text.trim().is_empty() {
             continue;
         }
-        sources.push(Source {
-            path: file.path,
-            text: text.chars().take(2800).collect(),
-        });
+        sources.push(passage::select(file.path, &text, &terms));
     }
     ensure!(
         !sources.is_empty(),
@@ -319,4 +319,55 @@ fn is_source(file: &Entry) -> bool {
                     | "vue"
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_http::{Reply, Server};
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn late_function_is_citable_with_one_tree_and_one_blob_request() -> Result<()> {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        let body = format!("{}fn rotate_token() {{}}\n", "unrelated\n".repeat(700));
+        let server = Server::new(move |request| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            if request.target == "/repos/example/lib/git/trees/main?recursive=1" {
+                Reply::json(
+                    json!({"tree":[{"path":"src/auth.rs","mode":"100644","size":body.len(),"sha":"a".repeat(40)}]}),
+                )
+            } else if request.target == format!("/repos/example/lib/git/blobs/{}", "a".repeat(40)) {
+                Reply {
+                    status: 200,
+                    headers: "",
+                    body: body.clone(),
+                }
+            } else {
+                Reply::status(404)
+            }
+        });
+        let repo = serde_json::from_value(
+            json!({"id":1,"full_name":"example/lib","default_branch":"main","topics":[],"stargazers_count":1,"starred_at":"2026-11-29","html_url":"https://github.com/example/lib","archived":false}),
+        )?;
+        let mut github = Github {
+            client: Client::builder().no_proxy().build()?,
+            base: Url::parse(&server.url)?,
+            token: "fixture".into(),
+            name: ["example", "lib"],
+            quota: Window::default(),
+            policy: Policy::default(),
+        };
+        let code = excerpts(&mut github, &repo, "如何调用rotate_token？")?;
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(code.sources[0].end_line, 701);
+        assert!(code.index_text().contains("fn rotate_token()"));
+        assert!(code.index_text().contains(&code.sources[0].citation()));
+        Ok(())
+    }
 }

@@ -85,11 +85,15 @@ starstack index --rebuild
 创建 `queries.jsonl`，每行写一个日常检索问题和一个或多个预期命中的仓库。将示例仓库换成自己已经收藏的项目。
 
 ```jsonl
-{"query":"递归搜索目录中的文本","expect":["BurntSushi/ripgrep"]}
+{"group":"中英混搜","query":"用 ripgrep 递归搜索目录","expect":["BurntSushi/ripgrep"]}
 {"query":"命令行交互式模糊查找工具","expect":["junegunn/fzf"]}
 ```
 
 索引发布后运行 `starstack eval --queries queries.jsonl`。输出包含平均 Recall@5、MRR@100，以及毫秒计的 p50/p95 查询耗时。比较配置时，使用同一收藏库和问题集，在每次重建完成后评测。
+
+`group` 可选，例如「准确仓库名」「中文短词」「中英混搜」「私人备注」；不填时归入 `ungrouped`。先将报告保存为基线：`starstack eval --queries queries.jsonl > before.json`。改动后运行 `starstack eval --queries queries.jsonl --baseline before.json`，查看各组指标及 `regressions`：首个正确仓库排名下降、跌出前 100，或前五召回率下降的具体问题。报告含原始问题和预期仓库，分享前请检查私人信息。
+
+仓库代码问答会在已下载的源文件中选择与问题最匹配的片段，无匹配时保留文件开头。回答和「参考文件」提供行号范围；仍最多读取四个源文件，每个片段不超过 2,800 字符。
 
 ## GitHub 收藏分类
 

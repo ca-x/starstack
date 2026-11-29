@@ -94,6 +94,9 @@ enum Command {
     Eval {
         #[arg(long)]
         queries: PathBuf,
+        /// Compare query ranks to a previous eval JSON report
+        #[arg(long)]
+        baseline: Option<PathBuf>,
     },
     /// 一句话召回收藏
     Search {
@@ -325,7 +328,7 @@ fn run() -> Result<()> {
                 }
             }
         },
-        Command::Eval { queries } => eval::run(&mut db, &queries)?,
+        Command::Eval { queries, baseline } => eval::run(&mut db, &queries, baseline.as_deref())?,
         Command::Search {
             query,
             filter,
