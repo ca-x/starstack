@@ -1,13 +1,15 @@
 use crate::{
-    chat_settings::{ApiType, Config},
+    chat_settings::{ApiType, Config, DEFAULT_TIMEOUT_SECONDS},
     store::Repo,
 };
 use aimux_core::error::AiMuxError;
-use aimux_core::generate::{GenerateTextOptions, generate_text};
+use aimux_core::generate::{GenerateTextOptions, generate_text, stream_text};
 use aimux_core::options::TimeoutConfiguration;
 use aimux_providers::{PresetSettings, create_provider};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
+
+const TIMEOUT_MESSAGE: &str = "聊天服务响应超时。请重试，或检查 AI 聊天超时设置和上游响应时间。";
 
 const INSTRUCTIONS: &str = concat!(
     "Answer the user's question in their language using only the supplied repository metadata. ",
@@ -21,6 +23,7 @@ struct ChatModel {
     model: String,
     settings: PresetSettings,
     api_type: ApiType,
+    timeout_seconds: u32,
 }
 
 impl ChatModel {
@@ -38,6 +41,7 @@ impl ChatModel {
             provider: cfg.provider,
             model: cfg.model,
             api_type: cfg.api_type,
+            timeout_seconds: cfg.timeout_seconds,
             settings: PresetSettings {
                 base_url: cfg.base_url,
                 api_key: cfg.api_key.map(Into::into),
@@ -83,15 +87,23 @@ impl ChatModel {
             max_output_tokens: Some(max_tokens),
             max_retries: Some(0),
             timeout: Some(TimeoutConfiguration {
-                total_ms: Some(180_000),
+                total_ms: Some(u64::from(self.timeout_seconds) * 1000),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let result = generate_text(model.as_ref(), prompt, options)
-            .await
-            .map_err(generation_error)?;
-        let text = result.text();
+        // Aimux caps non-streaming exchanges independently of the operation deadline.
+        let result = if self.timeout_seconds > DEFAULT_TIMEOUT_SECONDS {
+            match stream_text(model.as_ref(), prompt, options).await {
+                Ok(stream) => stream.text().await,
+                Err(error) => Err(error),
+            }
+        } else {
+            generate_text(model.as_ref(), prompt, options)
+                .await
+                .map(|result| result.text())
+        };
+        let text = result.map_err(generation_error)?;
         if text.trim().is_empty() {
             return Err(crate::retry::Transient {
                 message: "聊天服务返回了空回答".into(),
@@ -116,14 +128,16 @@ fn generation_error(error: AiMuxError) -> anyhow::Error {
                 "上游 ModelScope 要求完成邮箱验证（HTTP 403）。请在 ModelScope 完成验证，或选择其他模型。"
             );
         }
-        if detail.status_code.is_none() && detail.message.contains("exchange response timeout") {
-            return crate::retry::Transient {
-                message: "聊天服务在 30 秒内未返回结果。请重试，或检查网关与上游模型的响应时间。"
-                    .into(),
-                after: std::time::Duration::ZERO,
-            }
-            .into();
+    }
+    if matches!(&error, AiMuxError::Timeout(_))
+        || matches!(&error, AiMuxError::ApiCall(detail)
+            if detail.status_code.is_none() && detail.message.contains("exchange response timeout"))
+    {
+        return crate::retry::Transient {
+            message: TIMEOUT_MESSAGE.into(),
+            after: std::time::Duration::ZERO,
         }
+        .into();
     }
     let status = error.status_code();
     let message = match status {
@@ -131,18 +145,13 @@ fn generation_error(error: AiMuxError) -> anyhow::Error {
         Some(401 | 403) => "请检查网关密钥及上游模型的授权",
         Some(429) => "请求已达限额，请稍后重试或检查上游额度",
         Some(500..=599) => "网关或上游模型暂时不可用，请稍后重试",
-        _ if matches!(error, AiMuxError::Timeout { .. }) => {
-            "聊天服务响应超时，请重试或选择响应更快的模型"
-        }
         _ => "无法调用聊天服务，请检查网络、服务地址和所选请求类型",
     };
     let message = status.map_or_else(
         || format!("{message}。"),
         |code| format!("聊天服务返回 HTTP {code}。{message}。"),
     );
-    if matches!(status, Some(408 | 429 | 500..=599))
-        || status.is_none() && (error.is_retryable() || matches!(error, AiMuxError::Timeout { .. }))
-    {
+    if matches!(status, Some(408 | 429 | 500..=599)) || status.is_none() && error.is_retryable() {
         return crate::retry::Transient {
             message,
             after: std::time::Duration::from_millis(
@@ -157,12 +166,9 @@ fn generation_error(error: AiMuxError) -> anyhow::Error {
 pub(crate) async fn test_connection(cfg: Config) -> Result<()> {
     cfg.validate()?;
     ensure!(!cfg.provider.is_empty(), "请选择聊天服务商");
-    tokio::time::timeout(
-        std::time::Duration::from_secs(32),
-        ChatModel::from(cfg).generate("Reply with OK.".into(), "Respond briefly.", 512),
-    )
-    .await
-    .context("聊天服务响应超时，请重试或选择响应更快的模型")??;
+    ChatModel::from(cfg)
+        .generate("Reply with OK.".into(), "Respond briefly.", 512)
+        .await?;
     Ok(())
 }
 
@@ -376,12 +382,44 @@ mod tests {
                 base_url: Some(format!("{}/v1", server.url)),
                 api_key: Some("fixture-key".into()),
                 api_type: kind,
+                ..Config::default()
             });
             assert_eq!(
                 model.generate("Reply".into(), "Brief response", 32).await?,
                 expected
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn extended_timeout_collects_a_streamed_chat_reply() -> Result<()> {
+        let server = Server::new(|request| {
+            assert_eq!(request.target, "/v1/chat/completions");
+            let payload: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(payload["stream"], true);
+            Reply {
+                status: 200,
+                headers: "Content-Type: text/event-stream\r\n",
+                body: concat!(
+                    "data: {\"id\":\"fixture\",\"created\":1,\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Slow reply\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"fixture\",\"created\":1,\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                ).into(),
+            }
+        });
+        let model = ChatModel::from(Config {
+            provider: "openai".into(),
+            model: "fixture".into(),
+            base_url: Some(format!("{}/v1", server.url)),
+            api_key: Some("fixture-key".into()),
+            api_type: ApiType::ChatCompletions,
+            timeout_seconds: 90,
+        });
+        assert_eq!(
+            model.generate("Reply".into(), "Briefly", 32).await?,
+            "Slow reply"
+        );
         Ok(())
     }
 
@@ -412,6 +450,7 @@ mod tests {
             provider: "ollama".into(),
             model: "fixture-chat".into(),
             api_type: ApiType::Auto,
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
             settings: PresetSettings {
                 base_url: Some(format!("{}/v1", server.url)),
                 ..Default::default()

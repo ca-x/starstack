@@ -31,7 +31,14 @@ impl ApiType {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+pub(crate) const DEFAULT_TIMEOUT_SECONDS: u32 = 30;
+const MAX_TIMEOUT_SECONDS: u32 = 600;
+
+const fn default_timeout_seconds() -> u32 {
+    DEFAULT_TIMEOUT_SECONDS
+}
+
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Config {
     pub provider: String,
     pub model: String,
@@ -39,6 +46,21 @@ pub(crate) struct Config {
     pub api_key: Option<String>,
     #[serde(default)]
     pub api_type: ApiType,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            model: String::new(),
+            base_url: None,
+            api_key: None,
+            api_type: ApiType::Auto,
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+        }
+    }
 }
 
 fn env(name: &str) -> Option<String> {
@@ -47,6 +69,10 @@ fn env(name: &str) -> Option<String> {
 
 impl Config {
     pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=MAX_TIMEOUT_SECONDS).contains(&self.timeout_seconds),
+            "AI 响应超时须为 1 至 600 秒"
+        );
         self.validate_endpoint()?;
         if !self.provider.is_empty() {
             ensure!(
@@ -121,6 +147,11 @@ fn effective(db: &mut Db) -> Result<(Config, bool)> {
                 model: env("STARSTACK_AI_MODEL").unwrap_or_default(),
                 base_url,
                 api_key: env("STARSTACK_AI_API_KEY"),
+                timeout_seconds: env("STARSTACK_AI_TIMEOUT_SECONDS")
+                    .map(|value| value.trim().parse())
+                    .transpose()
+                    .context("AI 响应超时须为 1 至 600 秒")?
+                    .unwrap_or(DEFAULT_TIMEOUT_SECONDS),
                 api_type: match env("STARSTACK_AI_API_TYPE").as_deref() {
                     None | Some("auto") => ApiType::Auto,
                     Some("responses") => ApiType::Responses,
@@ -149,7 +180,7 @@ pub(crate) fn status(db: &mut Db, admin: bool) -> Result<Value> {
     let (cfg, env) = effective(db)?;
     Ok(
         json!({"configured":!cfg.provider.is_empty() && cfg.validate().is_ok(),"managed_by_env":env,"provider":cfg.provider,"model":cfg.model,
-      "api_type":cfg.api_type,"base_url":if admin{cfg.base_url}else{None},"has_key":admin && cfg.api_key.is_some()}),
+      "api_type":cfg.api_type,"timeout_seconds":cfg.timeout_seconds,"base_url":if admin{cfg.base_url}else{None},"has_key":admin && cfg.api_key.is_some()}),
     )
 }
 #[derive(Deserialize)]
@@ -161,6 +192,7 @@ pub(crate) struct Input {
     base_url: Option<String>,
     api_key: Option<String>,
     api_type: Option<ApiType>,
+    timeout_seconds: Option<u32>,
     #[serde(default)]
     clear_key: bool,
 }
@@ -188,6 +220,7 @@ pub(crate) fn draft(db: &mut Db, input: Input) -> Result<Config> {
                     ApiType::Auto
                 }
             }),
+            timeout_seconds: input.timeout_seconds.unwrap_or(old.timeout_seconds),
             provider,
             model: input.model.trim().to_owned(),
             base_url,
@@ -240,4 +273,24 @@ pub(crate) fn update(db: &mut Db, input: Input) -> Result<()> {
         .set(m::value.eq(&value))
         .execute(db)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_defaults_for_older_settings_and_validates_custom_values() -> Result<()> {
+        let old = json!({"provider": "openai", "model": "example"});
+        let config: Config = serde_json::from_value(old)?;
+        assert_eq!(config.timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
+        for seconds in [0, 1, 90, 600, 601] {
+            let candidate = Config {
+                timeout_seconds: seconds,
+                ..Config::default()
+            };
+            assert_eq!(candidate.validate().is_ok(), (1..=600).contains(&seconds));
+        }
+        Ok(())
+    }
 }

@@ -6,10 +6,11 @@ import { TagCloud } from "./TagCloud";
 import { Organize } from "./Organize";
 import { Detail } from "./Detail";
 import { FilterPanel } from "./Filters";
-import { Failure, Icon, Language } from "./shared";
+import { CopyRepositoryUrl, Failure, Icon, Language } from "./shared";
 
 function RepoRow({ repo, open, source }: { repo: Repo; open: () => void; source?: number }) {
   const [owner, name] = repo.full_name.split("/");
+  const url = /^https?:\/\//i.test(repo.html_url) ? repo.html_url : undefined;
   return <li className="repo-row">
     <span className="repo-symbol" aria-hidden="true"><Icon type={repo.pinned ? "pin" : "document"} /></span>
     <div className="repo-copy">
@@ -26,12 +27,13 @@ function RepoRow({ repo, open, source }: { repo: Repo; open: () => void; source?
         {repo.language && <Language name={repo.language} />}
         <span aria-label={t("{0} 个 Star", repo.stargazers_count)}><Icon type="starEmpty" />{repo.stargazers_count.toLocaleString()}</span>
         <span>{t("收藏于")} {date(repo.starred_at)}</span>
-        {source && /^https?:\/\//i.test(repo.html_url) && <a href={repo.html_url} target="_blank" rel="noreferrer">[{source}] {t("GitHub 来源")}<Icon type="popout" /></a>}
-        {repo.archived && <span className="tag">{t("已归档")}</span>}
-        {repo.pinned && <span className="tag">{t("已置顶")}</span>}
-        {repo.tags.map(tag => <span className="tag" key={tag}>{tag}</span>)}
+        {source && url && <a href={url} target="_blank" rel="noreferrer">[{source}] {t("GitHub 来源")}<Icon type="popout" /></a>}
+        {repo.archived && <span>{t("已归档")}</span>}
+        {repo.pinned && <span>{t("已置顶")}</span>}
       </div>
+      {repo.tags.length > 0 && <ul className="repo-tags" role="list" aria-label={t("我的标签")}>{repo.tags.map(tag => <li key={tag}>{tag}</li>)}</ul>}
     </div>
+    {url && <CopyRepositoryUrl url={url} name={repo.full_name} compact />}
   </li>;
 }
 
@@ -139,9 +141,18 @@ export function Library({ stats, initial, revision, onEdit, onSync, tagLink }: {
 
   function search(e: FormEvent) {
     e.preventDefault();
+    const term = input.trim();
+    if (!term || (loading && term === query)) return;
     setPage(0);
-    setQuery(input.trim());
-    if (input.trim() === query) setRetry(i => i + 1);
+    setQuery(term);
+    if (term === query) setRetry(i => i + 1);
+  }
+
+  function clearSearch() {
+    setInput("");
+    setQuery("");
+    setPage(0);
+    inputRef.current?.focus();
   }
 
   async function download(format: "markdown" | "json") {
@@ -172,11 +183,12 @@ export function Library({ stats, initial, revision, onEdit, onSync, tagLink }: {
           onClick={() => { if (mode !== value) { setMode(value); setQuery(""); setPage(0); } }}>
           <Icon type={value === "search" ? "search" : "sparkles"} />{value === "search" ? t("语义搜索") : t("AI 推荐")}</button>)}
       </div>
-      <form className="search-form" onSubmit={search}>
-        <EuiFieldText inputRef={el => { inputRef.current = el; }} fullWidth icon="search" aria-label={mode === "ask" ? t("向 AI 提问") : t("自然语言搜索")} type="search"
+      <form className="search-form" role="search" aria-label={t("搜索收藏")} onSubmit={search}>
+        <label className="search-label" htmlFor="library-query">{t(mode === "ask" ? "向 AI 提问" : "自然语言搜索")}</label>
+        <EuiFieldText id="library-query" inputRef={el => { inputRef.current = el; }} fullWidth icon={mode === "ask" ? "sparkles" : "search"} type="search" enterKeyHint={mode === "ask" ? "send" : "search"}
           placeholder={mode === "ask" ? t("描述你的需求，例如「推荐适合自建的笔记工具，并说明理由」") : t("用自然语言搜索，例如「适合离线使用的笔记工具」")} value={input}
           onChange={e => { setInput(e.target.value); if (!e.target.value) { setQuery(""); setPage(0); } }} />
-        <EuiButton fill type="submit" isDisabled={mode === "ask" && !input.trim()}>{mode === "ask" ? t("提问") : t("搜索")}</EuiButton>
+        <EuiButton fill type="submit" isDisabled={!input.trim()} aria-disabled={loading && !!query && query === input.trim() || undefined}>{mode === "ask" ? t("提问") : t("搜索")}</EuiButton>
       </form>
       <div className="filter-bar">
         <button className="quiet-control" aria-expanded={showFilters} aria-controls="filter-panel" onClick={() => setShowFilters(!showFilters)}>
@@ -185,7 +197,8 @@ export function Library({ stats, initial, revision, onEdit, onSync, tagLink }: {
         {!query && <button className="quiet-control" aria-haspopup="dialog" onClick={() => setOrganizing(true)}>
           <Icon type="sparkles" />{t("AI 整理")}</button>}
         {activeFilters.map((name, i) => <span className="tag" key={i}>{name}</span>)}
-        {query && <button className="quiet-control" onClick={() => { setInput(""); setQuery(""); setPage(0); inputRef.current?.focus(); }}><Icon type="cross" />{t("结束搜索")}</button>}
+        {(input || query) && <button className="quiet-control clear-search" type="button" onClick={clearSearch}>
+          <Icon type="cross" />{t(query && loading ? "取消检索" : "清空检索")}</button>}
       </div>
       {showFilters && <div id="filter-panel"><FilterPanel initial={filters} stats={stats} fixedTag={initial.tag} apply={next => { setFilters(next); setPage(0); setShowFilters(false); }} /></div>}
     </section>
@@ -206,9 +219,13 @@ export function Library({ stats, initial, revision, onEdit, onSync, tagLink }: {
             options={[10, 25, 50, 100].map(n => ({ value: n, text: query ? t("每次 {0} 条", n) : t("{0} 条 / 页", n) }))} />}
         </div>
       </div>
+      {query && <p className="result-query">{t(mode === "ask" ? "问题" : "搜索词")} <bdi>{query}</bdi></p>}
       {error ? <Failure error={error} retry={() => setRetry(i => i + 1)} /> : loading ?
-        <div className="empty" role="status">{query ? t("正在检索收藏…") : t("正在读取仓库…")}</div> : repos.length ?
-        <ul ref={resultsRef} className="repo-list">{repos.map((repo, index) => <RepoRow key={repo.id} repo={repo} source={query && mode === "ask" ? index + 1 : undefined} open={() => setSelected(repo)} />)}</ul> :
+        <div className="result-loading" role="status">
+          <p>{t(!query ? "正在读取仓库…" : mode === "ask" ? "正在检索收藏并等待 AI 回答…" : "正在检索收藏…")}</p>
+          <div className="result-skeleton" aria-hidden="true"><span /><span /><span /></div>
+        </div> : repos.length ?
+        <ul ref={resultsRef} className="repo-list" role="list">{repos.map((repo, index) => <RepoRow key={repo.id} repo={repo} source={query && mode === "ask" ? index + 1 : undefined} open={() => setSelected(repo)} />)}</ul> :
         <div className="empty"><span className="empty-star" aria-hidden="true">✦</span><h3>{emptyLibrary ? t("还没有收藏") : t("没有找到仓库")}</h3>
           <p>{emptyLibrary ? t("从 GitHub 同步 Stars，建立你的仓库收藏。") : t("可以调整筛选条件或换一种描述再试。")}</p>
           {emptyLibrary && <EuiButton size="s" onClick={onSync}>{t("前往同步")}</EuiButton>}

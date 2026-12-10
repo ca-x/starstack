@@ -99,6 +99,7 @@ macOS 可用 `shasum -a 256 文件名` 核对摘要，再用 `chmod +x 文件名
 | `STARSTACK_MODEL` | Ollama 的默认嵌入模型名，默认为 `qwen3-embedding:0.6b`。显式设置也会让尚未选择后端的资料库默认使用 Ollama。 |
 | `STARSTACK_AI_PROVIDER` | Aimux 对话服务商 ID，例如 `ollama` 或 `openai`。默认尚未配置。 |
 | `STARSTACK_AI_API_TYPE` | 选择 OpenAI 请求类型。可设 `auto`（沿用 Aimux 默认）、`responses` 或 `chat_completions`。 |
+| `STARSTACK_AI_TIMEOUT_SECONDS` | 通过环境变量配置聊天服务时，设置单次 AI 响应超时。默认 30 秒，可设 1 至 600 秒。超过 30 秒需要上游支持流式响应。 |
 | `STARSTACK_AI_MODEL` | 聊天服务上可用的具体模型名，例如本地 Ollama 的 `qwen3:4b`。 |
 | `STARSTACK_AI_BASE_URL` | 对话 API 基址。Ollama 需显式设置它（含 `/v1`），或设置 `STARSTACK_OLLAMA_URL` 并使用其 `/v1` 路径。 |
 | `STARSTACK_AI_API_KEY` | 远程对话服务所需的密钥。本地 Ollama 无需密钥。 |

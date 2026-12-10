@@ -7,7 +7,7 @@ import {
 import { api, date, message, type Repo } from "./api";
 import { RepositoryCommits } from "./RepositoryCommits";
 import { RepositoryConversation, draftSummary } from "./RepositoryAi";
-import { Failure, Icon, Language } from "./shared";
+import { CopyRepositoryUrl, Failure, Icon, Language } from "./shared";
 
 export function Detail({ repo, close, saved }: { repo: Repo; close: () => void; saved: () => void }) {
   const [tags, setTags] = useState(repo.tags.join(", "));
@@ -56,7 +56,7 @@ export function Detail({ repo, close, saved }: { repo: Repo; close: () => void; 
         {repo.archived && <span>{t("已归档")}</span>}</div>
       {repo.topics.length > 0 && <div className="chips">{repo.topics.map(t => <span key={t}>{t}</span>)}</div>}
       <dl className="detail-facts"><dt>{t("收藏日期")}</dt><dd>{date(repo.starred_at)}</dd>
-        {url && <><dt>{t("项目地址")}</dt><dd><a href={url} target="_blank" rel="noreferrer">{t("在 GitHub 查看")}<Icon type="popout" /></a></dd></>}
+        {url && <><dt>{t("项目地址")}</dt><dd className="repo-detail-actions"><a href={url} target="_blank" rel="noreferrer">{t("在 GitHub 查看")}<Icon type="popout" /></a><CopyRepositoryUrl url={url} name={repo.full_name} /></dd></>}
       </dl>
       <form id="edit-form" onSubmit={submit} className="edit-form">
         <h3>{t("收藏整理")}</h3>
